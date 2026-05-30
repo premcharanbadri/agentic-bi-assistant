@@ -57,7 +57,8 @@ if prompt := st.chat_input("E.g., Which sales rep has the most customers?"):
                     # If the node executed SQL, report success or failure
                     elif node_name == "execute_sql":
                         if state_update.get("error_occurred"):
-                            st.error(f"Database Error Caught! Initiating self-correction loop...")
+                            # This will now print the EXACT Python or Postgres error to your screen
+                            st.error(f"Error Caught: {state_update.get('execution_result')}")
                         else:
                             st.success("SQL Executed Successfully!")
                             
