@@ -1,0 +1,5 @@
+streamlit==1.32.0
+langgraph
+langchain
+langchain-openai
+psycopg2-binary
