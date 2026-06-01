@@ -1,72 +1,61 @@
 import streamlit as st
-import os
-from agent import app  # Imports your compiled LangGraph state machine
+from langchain_core.messages import HumanMessage
+from agent import app, guardrail  # Import the compiled graph and shield
 
-# --- PAGE CONFIGURATION ---
-st.set_page_config(page_title="Agentic BI Assistant", page_icon="📊")
-st.title("Agentic BI Assistant 🤖📊")
-st.markdown("Ask me anything about our digital media store's data (Customers, Invoices, Employees, Tracks).")
+st.set_page_config(page_title="Secure Agentic BI Assistant", page_icon="🤖", layout="wide")
 
-# Load the schema to pass into the state
-with open("database_schema.txt", "r") as f:
-    SCHEMA_TEXT = f.read()
+st.title("🤖 Secure Agentic BI Assistant")
+st.caption("Powered by LangGraph, OpenAI gpt-4o, and Supabase Postgres")
 
-# --- SESSION STATE (Chat History) ---
+# Initialize session state for chat history
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# Display previous chat messages on app rerun
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+# Display chat history
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
 
-# --- CHAT INPUT & EXECUTION ---
-if prompt := st.chat_input("E.g., Which sales rep has the most customers?"):
-    
-    # 1. Display user message
-    st.session_state.messages.append({"role": "user", "content": prompt})
+# User Input
+if user_query := st.chat_input("Ask your database a business question..."):
+    # Display user message
     with st.chat_message("user"):
-        st.markdown(prompt)
+        st.markdown(user_query)
+    st.session_state.messages.append({"role": "user", "content": user_query})
 
-    # 2. Display assistant response
+    # 1. Run Inbound Security Guardrail Check
+    is_safe, safe_message = guardrail.validate_user_input(user_query)
+    
     with st.chat_message("assistant"):
-        # We use a status expander so the user can see the "brain" working
-        with st.status("Agent routing workflow...", expanded=True) as status:
-            
-            initial_state = {
-                "user_question": prompt,
-                "database_schema": SCHEMA_TEXT,
-                "generated_sql": None,
-                "execution_result": None,
-                "error_occurred": False,
-                "retry_count": 0,
-                "final_narrative": None
-            }
-            
-            final_state = None
-            
-            # Use .stream() to watch the LangGraph nodes execute in real-time
-            for output in app.stream(initial_state):
-                for node_name, state_update in output.items():
-                    st.write(f"🔄 **Executing Node:** `{node_name}`")
-                    
-                    # If the node generated SQL, show it
-                    if node_name == "generate_sql":
-                        st.code(state_update.get("generated_sql", ""), language="sql")
-                        
-                    # If the node executed SQL, report success or failure
-                    elif node_name == "execute_sql":
-                        if state_update.get("error_occurred"):
-                            # This will now print the EXACT Python or Postgres error to your screen
-                            st.error(f"Error Caught: {state_update.get('execution_result')}")
-                        else:
-                            st.success("SQL Executed Successfully!")
-                            
-                final_state = state_update # Keep track of the final state
+        if not is_safe:
+            error_msg = f"🚨 **BLOCKED BY GUARDRAIL:** {safe_message}"
+            st.error(error_msg)
+            st.session_state.messages.append({"role": "assistant", "content": error_msg})
+        else:
+            # Create a status container to show live tool usage
+            with st.status("🔄 Agent is investigating database...", expanded=True) as status:
+                inputs = {"messages": [HumanMessage(content=safe_message)]}
+                final_response = ""
                 
-            status.update(label="Workflow Complete!", state="complete", expanded=False)
-
-        # 3. Output the final synthesized business narrative
-        final_answer = final_state.get("final_narrative", "Error generating response.")
-        st.markdown(final_answer)
-        st.session_state.messages.append({"role": "assistant", "content": final_answer})
+                # Stream the graph execution
+                for chunk in app.stream(inputs, stream_mode="values"):
+                    last_msg = chunk["messages"][-1]
+                    
+                    # If the AI decides to call a tool
+                    if last_msg.type == "ai" and last_msg.tool_calls:
+                        for tool_call in last_msg.tool_calls:
+                            st.write(f"🛠️ **Calling Tool:** `{tool_call['name']}`")
+                            if tool_call['args']:
+                                st.caption(f"Arguments: {tool_call['args']}")
+                    
+                    # If a tool returns data back to the AI
+                    elif last_msg.type == "tool":
+                        st.write(f"📥 **Tool Output Received** (Length: {len(last_msg.content)} chars)")
+                
+                # Extract the final answer text
+                final_response = chunk["messages"][-1].content
+                status.update(label="✅ Analysis Complete!", state="complete", expanded=False)
+            
+            # Display the final executive summary response
+            st.markdown(final_response)
+            st.session_state.messages.append({"role": "assistant", "content": final_response})
